@@ -12,6 +12,7 @@ struct CanvasView: View {
 
     @State private var lastScale: CGFloat = 1.0
     @State private var lastOffset: CGSize = .zero
+    @GestureState private var isPinching: Bool = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -25,11 +26,24 @@ struct CanvasView: View {
                     canvasContent(image: image, geometry: geometry)
                         .scaleEffect(appState.canvasScale)
                         .offset(appState.canvasOffset)
-                        .gesture(combinedGestures(geometry: geometry))
+                        .gesture(canvasGestures(geometry: geometry))
+
+                    // Mode indicator overlay
+                    modeIndicator
                 } else {
                     // Empty state
                     emptyStateView
                 }
+            }
+        }
+        .onChange(of: appState.canvasOffset) { _, newValue in
+            lastOffset = newValue
+        }
+        .onChange(of: appState.canvasScale) { oldValue, newValue in
+            // Reset lastScale when canvas is reset externally
+            if oldValue != 1.0 && newValue == 1.0 {
+                lastScale = 1.0
+                lastOffset = .zero
             }
         }
     }
@@ -38,7 +52,7 @@ struct CanvasView: View {
 
     @ViewBuilder
     private func canvasContent(image: UIImage, geometry: GeometryProxy) -> some View {
-        let imageSize = calculateFitSize(
+        let displaySize = calculateFitSize(
             imageSize: image.size,
             containerSize: geometry.size
         )
@@ -48,25 +62,63 @@ struct CanvasView: View {
             Image(uiImage: image)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
-                .frame(width: imageSize.width, height: imageSize.height)
+                .frame(width: displaySize.width, height: displaySize.height)
 
             // Drawing overlay
             if appState.strokesVisible {
                 DrawingOverlay(
                     strokes: appState.strokes,
                     currentStroke: appState.currentStroke,
-                    imageSize: imageSize
+                    originalImageSize: image.size,
+                    displaySize: displaySize
                 )
-                .frame(width: imageSize.width, height: imageSize.height)
+                .frame(width: displaySize.width, height: displaySize.height)
+                .allowsHitTesting(false)
             }
 
-            // Generated image overlay (semi-transparent for comparison)
-            if appState.generatedImage != nil && appState.generationState == .completed {
-                Image(uiImage: appState.generatedImage!)
+            // Generated image overlay
+            if let generatedImage = appState.generatedImage,
+               appState.generationState == .completed {
+                Image(uiImage: generatedImage)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: imageSize.width, height: imageSize.height)
+                    .frame(width: displaySize.width, height: displaySize.height)
             }
+        }
+    }
+
+    // MARK: - Mode Indicator
+
+    private var modeIndicator: some View {
+        VStack {
+            HStack {
+                Spacer()
+
+                // Drawing/Pan mode toggle
+                Button {
+                    withAnimation(.spring(response: 0.3)) {
+                        appState.isDrawingMode.toggle()
+                    }
+                    HapticManager.shared.selection()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: appState.isDrawingMode ? "pencil.tip" : "hand.draw")
+                            .font(.system(size: 14, weight: .medium))
+                        Text(appState.isDrawingMode ? "Draw" : "Pan")
+                            .font(.caption)
+                            .fontWeight(.medium)
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(appState.isDrawingMode ? Color.blue : Color.orange)
+                    .clipShape(Capsule())
+                    .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+                }
+                .padding(.trailing, 16)
+                .padding(.top, 16)
+            }
+            Spacer()
         }
     }
 
@@ -90,62 +142,56 @@ struct CanvasView: View {
 
     // MARK: - Gestures
 
-    private func combinedGestures(geometry: GeometryProxy) -> some Gesture {
-        SimultaneousGesture(
-            drawingGesture(geometry: geometry),
-            SimultaneousGesture(
-                magnificationGesture,
-                dragGesture
-            )
-        )
-    }
-
-    private func drawingGesture(geometry: GeometryProxy) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                // Only draw with single touch (scale should be ~1.0)
-                guard abs(appState.canvasScale - lastScale) < 0.01 else { return }
-
-                let location = convertToImageCoordinates(
-                    point: value.location,
-                    geometry: geometry
-                )
-
-                if appState.currentStroke == nil {
-                    appState.startStroke(at: location)
-                } else {
-                    appState.continueStroke(to: location)
-                }
+    private func canvasGestures(geometry: GeometryProxy) -> some Gesture {
+        // Pinch to zoom always works
+        let magnification = MagnificationGesture()
+            .updating($isPinching) { _, state, _ in
+                state = true
             }
-            .onEnded { _ in
-                appState.endStroke()
-            }
-    }
-
-    private var magnificationGesture: some Gesture {
-        MagnificationGesture()
             .onChanged { value in
                 let delta = value / lastScale
                 lastScale = value
-                appState.canvasScale = min(max(appState.canvasScale * delta, 0.5), 5.0)
+                let newScale = appState.canvasScale * delta
+                appState.canvasScale = min(max(newScale, 0.5), 5.0)
             }
             .onEnded { _ in
                 lastScale = 1.0
             }
-    }
 
-    private var dragGesture: some Gesture {
-        DragGesture()
+        // Drawing or panning based on mode
+        let drag = DragGesture(minimumDistance: appState.isDrawingMode ? 0 : 5)
             .onChanged { value in
-                // Only pan with two fingers (when magnification is active)
-                appState.canvasOffset = CGSize(
-                    width: lastOffset.width + value.translation.width,
-                    height: lastOffset.height + value.translation.height
-                )
+                if appState.isDrawingMode && !isPinching {
+                    // Drawing mode - draw strokes
+                    guard appState.generationState != .generating else { return }
+
+                    let location = convertToImageCoordinates(
+                        point: value.location,
+                        geometry: geometry
+                    )
+
+                    if appState.currentStroke == nil {
+                        appState.startStroke(at: location)
+                    } else {
+                        appState.continueStroke(to: location)
+                    }
+                } else {
+                    // Pan mode - move canvas
+                    appState.canvasOffset = CGSize(
+                        width: lastOffset.width + value.translation.width,
+                        height: lastOffset.height + value.translation.height
+                    )
+                }
             }
             .onEnded { _ in
-                lastOffset = appState.canvasOffset
+                if appState.isDrawingMode && !isPinching {
+                    appState.endStroke()
+                } else {
+                    lastOffset = appState.canvasOffset
+                }
             }
+
+        return SimultaneousGesture(magnification, drag)
     }
 
     // MARK: - Helpers
@@ -164,7 +210,7 @@ struct CanvasView: View {
     private func convertToImageCoordinates(point: CGPoint, geometry: GeometryProxy) -> CGPoint {
         guard let image = appState.displayedImage else { return point }
 
-        let imageSize = calculateFitSize(
+        let displaySize = calculateFitSize(
             imageSize: image.size,
             containerSize: geometry.size
         )
@@ -172,17 +218,16 @@ struct CanvasView: View {
         let centerX = geometry.size.width / 2
         let centerY = geometry.size.height / 2
 
-        // Account for scale and offset
-        let adjustedX = (point.x - centerX - appState.canvasOffset.width) / appState.canvasScale + imageSize.width / 2
-        let adjustedY = (point.y - centerY - appState.canvasOffset.height) / appState.canvasScale + imageSize.height / 2
+        // Account for scale and offset to get position relative to scaled image center
+        let relativeX = (point.x - centerX - appState.canvasOffset.width) / appState.canvasScale
+        let relativeY = (point.y - centerY - appState.canvasOffset.height) / appState.canvasScale
 
-        // Convert to original image coordinates
-        let scaleX = image.size.width / imageSize.width
-        let scaleY = image.size.height / imageSize.height
+        // Convert from display coordinates to original image coordinates
+        let displayToImageScale = image.size.width / displaySize.width
 
         return CGPoint(
-            x: adjustedX * scaleX,
-            y: adjustedY * scaleY
+            x: (relativeX + displaySize.width / 2) * displayToImageScale,
+            y: (relativeY + displaySize.height / 2) * displayToImageScale
         )
     }
 }
@@ -192,12 +237,14 @@ struct CanvasView: View {
 struct DrawingOverlay: View {
     let strokes: [DrawingStroke]
     let currentStroke: DrawingStroke?
-    let imageSize: CGSize
+    let originalImageSize: CGSize
+    let displaySize: CGSize
 
     var body: some View {
         Canvas { context, size in
-            let scaleX = size.width / imageSize.width
-            let scaleY = size.height / imageSize.height
+            // Scale factor from original image to display
+            let scaleX = size.width / originalImageSize.width
+            let scaleY = size.height / originalImageSize.height
 
             // Draw completed strokes
             for stroke in strokes {
@@ -212,14 +259,56 @@ struct DrawingOverlay: View {
     }
 
     private func drawStroke(_ stroke: DrawingStroke, context: GraphicsContext, scaleX: CGFloat, scaleY: CGFloat) {
-        guard stroke.points.count > 1 else { return }
+        guard !stroke.points.isEmpty else { return }
+
+        // For single point, draw a circle (dot)
+        if stroke.points.count == 1 {
+            let point = stroke.points[0]
+            let scaledPoint = CGPoint(x: point.x * scaleX, y: point.y * scaleY)
+            let radius = (stroke.brushSize * scaleX) / 2
+
+            let circle = Path(ellipseIn: CGRect(
+                x: scaledPoint.x - radius,
+                y: scaledPoint.y - radius,
+                width: radius * 2,
+                height: radius * 2
+            ))
+            context.fill(circle, with: .color(stroke.color.opacity(0.6)))
+            return
+        }
 
         var path = Path()
         let first = stroke.points[0]
         path.move(to: CGPoint(x: first.x * scaleX, y: first.y * scaleY))
 
-        for point in stroke.points.dropFirst() {
-            path.addLine(to: CGPoint(x: point.x * scaleX, y: point.y * scaleY))
+        // Use quadratic curves for smoother lines when we have enough points
+        if stroke.points.count == 2 {
+            let second = stroke.points[1]
+            path.addLine(to: CGPoint(x: second.x * scaleX, y: second.y * scaleY))
+        } else {
+            for i in 1..<stroke.points.count {
+                let current = stroke.points[i]
+                let previous = stroke.points[i - 1]
+
+                let midPoint = CGPoint(
+                    x: (previous.x + current.x) / 2 * scaleX,
+                    y: (previous.y + current.y) / 2 * scaleY
+                )
+
+                if i == 1 {
+                    path.addLine(to: midPoint)
+                } else {
+                    path.addQuadCurve(
+                        to: midPoint,
+                        control: CGPoint(x: previous.x * scaleX, y: previous.y * scaleY)
+                    )
+                }
+
+                // Add final line segment to last point
+                if i == stroke.points.count - 1 {
+                    path.addLine(to: CGPoint(x: current.x * scaleX, y: current.y * scaleY))
+                }
+            }
         }
 
         context.stroke(

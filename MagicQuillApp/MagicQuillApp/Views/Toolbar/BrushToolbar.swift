@@ -12,6 +12,10 @@ struct BrushToolbar: View {
     @State private var showColorPicker: Bool = false
     @State private var showBrushSizePopover: Bool = false
 
+    private var isDisabled: Bool {
+        appState.originalImage == nil || appState.generationState == .generating
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // Main toolbar
@@ -28,9 +32,13 @@ struct BrushToolbar: View {
                 // Color Picker (only for color mode)
                 if appState.currentBrushMode == .color {
                     colorPickerButton
+                        .transition(.scale.combined(with: .opacity))
                 }
 
                 Spacer()
+
+                // Eraser (remove last stroke)
+                eraserButton
 
                 // Toggle Strokes Visibility
                 visibilityToggle
@@ -38,7 +46,24 @@ struct BrushToolbar: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .background(.ultraThinMaterial)
+            .opacity(isDisabled ? 0.6 : 1.0)
         }
+        .animation(.easeInOut(duration: 0.2), value: appState.currentBrushMode)
+    }
+
+    // MARK: - Eraser Button
+
+    private var eraserButton: some View {
+        Button {
+            guard !appState.strokes.isEmpty else { return }
+            appState.undo()
+        } label: {
+            Image(systemName: "eraser.fill")
+                .font(.title3)
+                .foregroundColor(appState.strokes.isEmpty ? .gray.opacity(0.5) : .primary)
+                .frame(width: 44, height: 44)
+        }
+        .disabled(appState.strokes.isEmpty || isDisabled)
     }
 
     // MARK: - Brush Mode Selector
@@ -48,7 +73,8 @@ struct BrushToolbar: View {
             ForEach(BrushMode.allCases) { mode in
                 BrushModeButton(
                     mode: mode,
-                    isSelected: appState.currentBrushMode == mode
+                    isSelected: appState.currentBrushMode == mode,
+                    isDisabled: isDisabled
                 ) {
                     withAnimation(.spring(response: 0.3)) {
                         appState.currentBrushMode = mode
@@ -80,6 +106,7 @@ struct BrushToolbar: View {
             }
             .frame(width: 44, height: 44)
         }
+        .disabled(isDisabled)
         .popover(isPresented: $showBrushSizePopover) {
             BrushSizePopover(brushSize: $appState.brushSize)
         }
@@ -118,6 +145,7 @@ struct BrushToolbar: View {
 struct BrushModeButton: View {
     let mode: BrushMode
     let isSelected: Bool
+    var isDisabled: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -125,7 +153,7 @@ struct BrushModeButton: View {
             VStack(spacing: 4) {
                 Image(systemName: mode.iconName)
                     .font(.system(size: 20, weight: isSelected ? .semibold : .regular))
-                    .foregroundColor(isSelected ? .white : .primary)
+                    .foregroundColor(foregroundColor)
 
                 Text(mode.rawValue)
                     .font(.caption2)
@@ -136,6 +164,14 @@ struct BrushModeButton: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
+    }
+
+    private var foregroundColor: Color {
+        if isDisabled {
+            return .gray.opacity(0.5)
+        }
+        return isSelected ? .white : .primary
     }
 }
 

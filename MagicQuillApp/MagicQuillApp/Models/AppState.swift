@@ -149,12 +149,15 @@ class AppState: ObservableObject {
     // Canvas State
     @Published var canvasScale: CGFloat = 1.0
     @Published var canvasOffset: CGSize = .zero
+    @Published var isDrawingMode: Bool = true  // Toggle between draw and pan modes
 
     // UI State
     @Published var showImagePicker: Bool = false
     @Published var showSettings: Bool = false
     @Published var showExportSheet: Bool = false
     @Published var strokesVisible: Bool = true
+    @Published var showError: Bool = false
+    @Published var errorMessage: String = ""
 
     // Server URL
     @Published var serverURL: String = "http://127.0.0.1:7860"
@@ -246,9 +249,14 @@ class AppState: ObservableObject {
         originalImage = image
         displayedImage = image
         generatedImage = nil
-        clearStrokes()
+        // Clear without saving to undo stack (new image = fresh start)
+        strokes.removeAll()
+        currentStroke = nil
         undoStack.removeAll()
         redoStack.removeAll()
+        prompt = ""
+        lastGuessedPrompt = ""
+        generationState = .idle
         resetCanvas()
     }
 
@@ -309,12 +317,12 @@ class AppState: ObservableObject {
 
     func generate() async {
         guard let image = originalImage else {
-            generationState = .error("No image selected")
+            showErrorMessage("No image selected")
             return
         }
 
         guard !strokes.isEmpty else {
-            generationState = .error("Please draw on the canvas first")
+            showErrorMessage("Please draw on the canvas first")
             return
         }
 
@@ -336,13 +344,29 @@ class AppState: ObservableObject {
             generationState = .completed
             HapticManager.shared.notification(.success)
         } catch {
-            generationState = .error(error.localizedDescription)
+            showErrorMessage(error.localizedDescription)
             HapticManager.shared.notification(.error)
         }
     }
 
+    private func showErrorMessage(_ message: String) {
+        errorMessage = message
+        generationState = .error(message)
+        HapticManager.shared.notification(.error)
+
+        // Auto-dismiss error after 4 seconds
+        Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if case .error = generationState {
+                generationState = .idle
+            }
+        }
+    }
+
     func cancelGeneration() {
-        APIService.shared.cancelGeneration()
+        Task {
+            await APIService.shared.cancelGeneration()
+        }
         generationState = .idle
         HapticManager.shared.impact(.light)
     }

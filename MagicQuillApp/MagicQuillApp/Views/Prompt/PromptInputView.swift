@@ -124,6 +124,8 @@ struct PromptInputView: View {
 
     private var generateButton: some View {
         Button {
+            // Dismiss keyboard first
+            isPromptFocused = false
             Task {
                 await appState.generate()
             }
@@ -147,13 +149,15 @@ struct PromptInputView: View {
                 }
             }
         }
-        .disabled(appState.generationState == .generating || appState.originalImage == nil)
+        .disabled(appState.generationState == .generating)
     }
 
     private var generateButtonColor: Color {
         if appState.generationState == .generating {
             return .orange
-        } else if appState.originalImage == nil || appState.strokes.isEmpty {
+        } else if appState.originalImage == nil {
+            return .gray.opacity(0.6)
+        } else if appState.strokes.isEmpty {
             return .gray
         } else {
             return .blue
@@ -221,11 +225,7 @@ struct GenerationStatusBanner: View {
                 completedBanner
 
             case .error(let message):
-                statusBanner(
-                    icon: "exclamationmark.triangle.fill",
-                    text: message,
-                    color: .red
-                )
+                errorBanner(message: message)
 
             case .idle:
                 EmptyView()
@@ -249,6 +249,34 @@ struct GenerationStatusBanner: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(color.opacity(0.1))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func errorBanner(message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.red)
+
+            Text(message)
+                .font(.subheadline)
+                .foregroundColor(.primary)
+                .lineLimit(2)
+
+            Spacer()
+
+            // Dismiss button
+            Button {
+                withAnimation(.spring(response: 0.3)) {
+                    appState.generationState = .idle
+                }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.red.opacity(0.1))
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
